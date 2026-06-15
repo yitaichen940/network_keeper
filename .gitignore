@@ -1,0 +1,6 @@
+config.json
+Wi-Fi-*.xml
+browser_profile/
+*.log
+*.log.*
+__pycache__/

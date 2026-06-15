@@ -1,0 +1,21 @@
+{
+  "autostart": false,
+  "check_interval": 10,
+  "browser": "msedge",
+  "headless": true,
+  "networks": [
+    {
+      "ssid": "CampusWiFi",
+      "type": "portal",
+      "portal_base": "http://portal.example.edu.cn",
+      "username": "你的学号",
+      "password": "你的密码",
+      "domain": "default"
+    },
+    {
+      "ssid": "HomeWiFi",
+      "type": "wpa",
+      "password": "WiFi密码"
+    }
+  ]
+}
