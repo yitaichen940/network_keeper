@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """共享配置中心 — 所有脚本从这里读取配置"""
 
+import ctypes
 import json
 import logging
 import os
 import re
 import subprocess
 import sys
+import winreg
 from logging.handlers import RotatingFileHandler
 
 # 禁止 subprocess 弹出控制台窗口
@@ -98,6 +100,60 @@ def browser() -> str:
 
 def headless() -> bool:
     return load_config().get("headless", True)
+
+
+# ============================================================
+# 系统代理开关（配合 Clash Verge）
+# ============================================================
+_INET_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+_saved_proxy_enabled = None
+_saved_proxy_server = None
+
+
+def proxy_off() -> bool:
+    """关闭系统代理。返回 True 表示确实关了，False 表示本来就没开"""
+    global _saved_proxy_enabled, _saved_proxy_server
+    _saved_proxy_enabled = None  # 重置
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INET_KEY, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        _saved_proxy_enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+        if _saved_proxy_enabled == 0:
+            winreg.CloseKey(key)
+            _saved_proxy_enabled = None  # 标记：本来就没开，不需要恢复
+            return False
+        try:
+            _saved_proxy_server, _ = winreg.QueryValueEx(key, "ProxyServer")
+        except OSError:
+            _saved_proxy_server = ""
+        winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+        winreg.CloseKey(key)
+        _refresh_proxy()
+        return True
+    except Exception:
+        _saved_proxy_enabled = None
+        return False
+
+
+def proxy_on():
+    """恢复之前保存的系统代理（仅当 proxy_off 确实关过时）"""
+    global _saved_proxy_enabled, _saved_proxy_server
+    if _saved_proxy_enabled is None or _saved_proxy_enabled == 0:
+        return
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INET_KEY, 0, winreg.KEY_SET_VALUE)
+        winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, _saved_proxy_enabled)
+        if _saved_proxy_server:
+            winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, _saved_proxy_server)
+        winreg.CloseKey(key)
+        _refresh_proxy()
+    except Exception:
+        pass
+
+
+def _refresh_proxy():
+    """通知 Windows 代理设置已变更"""
+    ctypes.windll.wininet.InternetSetOptionW(0, 39, 0, 0)   # INTERNET_OPTION_SETTINGS_CHANGED
+    ctypes.windll.wininet.InternetSetOptionW(0, 37, 0, 0)   # INTERNET_OPTION_REFRESH
 
 
 # ============================================================

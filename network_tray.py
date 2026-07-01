@@ -99,20 +99,74 @@ def portal_reachable(portal_base: str) -> bool:
     return False
 
 
-def connect_wifi(ssid: str) -> bool:
+def connect_wifi(ssid: str, password: str = "") -> bool:
+    """连接 WiFi。如果直接连接失败且提供了密码，自动创建配置文件后重试。"""
     subprocess.run(["netsh", "wlan", "disconnect"],
                    capture_output=True, timeout=10, creationflags=config.NO_WINDOW)
     time.sleep(1)
+
     result = subprocess.run(
         ["netsh", "wlan", "connect", f"name={ssid}"],
         capture_output=True, text=True, timeout=15,
         encoding="utf-8", errors="replace",
         creationflags=config.NO_WINDOW,
     )
-    if result.returncode != 0:
-        return False
-    time.sleep(6)
-    return True
+    if result.returncode == 0:
+        time.sleep(6)
+        return True
+
+    if password:
+        # 创建临时 WPA 配置文件
+        xml = WPA_PROFILE_XML.format(ssid=ssid, password=password)
+        xml_path = os.path.join(SCRIPT_DIR, f"_tmp_{ssid}.xml")
+        try:
+            with open(xml_path, "w", encoding="utf-8") as f:
+                f.write(xml)
+            subprocess.run(
+                ["netsh", "wlan", "add", "profile", f"filename={xml_path}", "user=all"],
+                capture_output=True, timeout=10, creationflags=config.NO_WINDOW,
+            )
+            result = subprocess.run(
+                ["netsh", "wlan", "connect", f"name={ssid}"],
+                capture_output=True, text=True, timeout=15,
+                encoding="utf-8", errors="replace",
+                creationflags=config.NO_WINDOW,
+            )
+            if result.returncode == 0:
+                time.sleep(6)
+                return True
+        finally:
+            if os.path.exists(xml_path):
+                os.remove(xml_path)
+
+    return False
+
+
+WPA_PROFILE_XML = """<?xml version="1.0"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+    <name>{ssid}</name>
+    <SSIDConfig>
+        <SSID>
+            <name>{ssid}</name>
+        </SSID>
+    </SSIDConfig>
+    <connectionType>ESS</connectionType>
+    <connectionMode>auto</connectionMode>
+    <MSM>
+        <security>
+            <authEncryption>
+                <authentication>WPA2PSK</authentication>
+                <encryption>AES</encryption>
+                <useOneX>false</useOneX>
+            </authEncryption>
+            <sharedKey>
+                <keyType>passPhrase</keyType>
+                <protected>false</protected>
+                <keyMaterial>{password}</keyMaterial>
+            </sharedKey>
+        </security>
+    </MSM>
+</WLANProfile>"""
 
 
 def api_login(network: dict) -> bool:
@@ -155,6 +209,9 @@ def monitor_loop():
             if online:
                 if app.status != "online":
                     log.info("网络恢复")
+                    time.sleep(1)  # 稳定后开代理
+                    config.proxy_on()
+                    log.info("系统代理已恢复")
                 app.status = "online"
                 was_online = True
                 fail_streak = 0
@@ -166,6 +223,8 @@ def monitor_loop():
             app.status = "reconnecting"
             if was_online:
                 log.warning(f"[{datetime.now():%H:%M:%S}] 网络断开")
+                if config.proxy_off():
+                    log.info("系统代理已关闭")
                 app.last_change = datetime.now().strftime("%H:%M:%S")
                 was_online = False
                 cooldown = 0
@@ -190,7 +249,8 @@ def monitor_loop():
                 # WiFi 断了 → 扫描附近可用网络，匹配配置
                 log.info(f"当前无 WiFi 连接，扫描可用网络...")
                 for net in config.get_networks():
-                    if connect_wifi(net["ssid"]):
+                    pwd = net.get("password", "") if net.get("type") == "wpa" else ""
+                    if connect_wifi(net["ssid"], pwd):
                         ssid = net["ssid"]
                         network = net
                         app.current_ssid = ssid
@@ -204,7 +264,7 @@ def monitor_loop():
             ntype = network.get("type", "portal")
 
             if ntype == "wpa":
-                if connect_wifi(ssid) and check_internet():
+                if connect_wifi(ssid, network.get("password", "")) and check_internet():
                     fail_streak = 0
                     cooldown = 6
                 else:

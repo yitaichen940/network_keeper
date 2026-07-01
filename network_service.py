@@ -66,23 +66,76 @@ def _import_wifi_profile(ssid: str):
     )
 
 
-def connect_wifi(ssid: str) -> bool:
+def connect_wifi(ssid: str, password: str = "") -> bool:
     log.info(f"连接 WiFi: {ssid}")
     subprocess.run(["netsh", "wlan", "disconnect"],
                    capture_output=True, timeout=10, creationflags=config.NO_WINDOW)
     time.sleep(1)
     _import_wifi_profile(ssid)
+
     result = subprocess.run(
         ["netsh", "wlan", "connect", f"name={ssid}"],
         capture_output=True, text=True, timeout=15,
         encoding="utf-8", errors="replace",
         creationflags=config.NO_WINDOW,
     )
-    if result.returncode != 0:
-        log.error(f"连接 {ssid} 失败: {result.stderr.strip()}")
-        return False
-    time.sleep(6)
-    return True
+    if result.returncode == 0:
+        time.sleep(6)
+        return True
+
+    # 直连失败 → 用密码创建 WPA 配置文件后重试
+    if password:
+        xml = WPA_PROFILE_XML.format(ssid=ssid, password=password)
+        xml_path = os.path.join(SCRIPT_DIR, f"_tmp_{ssid}.xml")
+        try:
+            with open(xml_path, "w", encoding="utf-8") as f:
+                f.write(xml)
+            subprocess.run(
+                ["netsh", "wlan", "add", "profile", f"filename={xml_path}", "user=all"],
+                capture_output=True, timeout=10, creationflags=config.NO_WINDOW,
+            )
+            result = subprocess.run(
+                ["netsh", "wlan", "connect", f"name={ssid}"],
+                capture_output=True, text=True, timeout=15,
+                encoding="utf-8", errors="replace",
+                creationflags=config.NO_WINDOW,
+            )
+            if result.returncode == 0:
+                time.sleep(6)
+                return True
+        finally:
+            if os.path.exists(xml_path):
+                os.remove(xml_path)
+
+    log.error(f"连接 {ssid} 失败")
+    return False
+
+
+WPA_PROFILE_XML = """<?xml version="1.0"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+    <name>{ssid}</name>
+    <SSIDConfig>
+        <SSID>
+            <name>{ssid}</name>
+        </SSID>
+    </SSIDConfig>
+    <connectionType>ESS</connectionType>
+    <connectionMode>auto</connectionMode>
+    <MSM>
+        <security>
+            <authEncryption>
+                <authentication>WPA2PSK</authentication>
+                <encryption>AES</encryption>
+                <useOneX>false</useOneX>
+            </authEncryption>
+            <sharedKey>
+                <keyType>passPhrase</keyType>
+                <protected>false</protected>
+                <keyMaterial>{password}</keyMaterial>
+            </sharedKey>
+        </security>
+    </MSM>
+</WLANProfile>"""
 
 
 # ============================================================
@@ -182,7 +235,8 @@ def main():
                 # WiFi 断了 → 尝试连接配置中的网络
                 log.info("无 WiFi 连接，尝试连接配置中的网络...")
                 for net in config.get_networks():
-                    if connect_wifi(net["ssid"]):
+                    pwd = net.get("password", "") if net.get("type") == "wpa" else ""
+                    if connect_wifi(net["ssid"], pwd):
                         ssid = net["ssid"]
                         network = net
                         break
@@ -195,7 +249,7 @@ def main():
             log.info(f"当前 WiFi: {ssid} (type={ntype})，尝试恢复...")
 
             if ntype == "wpa":
-                if connect_wifi(ssid):
+                if connect_wifi(ssid, network.get("password", "")):
                     if check_internet():
                         log.info(f"{ssid} 连接成功，网络已通")
                         cooldown = 6
